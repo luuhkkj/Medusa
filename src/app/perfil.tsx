@@ -74,7 +74,18 @@ export default function PerfilScreen() {
 
     // Editar perfil
     const handleEditarPerfil = () => {
-        console.log('Indo para editar perfil');
+        Alert.alert('Editar perfil', 'A edição do perfil não está disponível no momento.');
+    };
+
+    const handleVerContatos = () => {
+        Alert.alert(
+            'Contatos de emergência',
+            'A gestão de contatos de emergência ainda não está disponível.',
+        );
+    };
+
+    const handleConfiguracoes = () => {
+        Alert.alert('Configurações', 'As configurações da conta ainda não estão disponíveis.');
     };
 
     // Navegar para rotas
@@ -172,7 +183,7 @@ export default function PerfilScreen() {
                     <Feather name="chevron-right" size={20} color="#A0A0A0" />
                 </TouchableOpacity>
 
-                <TouchableOpacity style={styles.profileOptionItem}>
+                <TouchableOpacity style={styles.profileOptionItem} onPress={handleVerContatos}>
                     <View style={styles.profileOptionLeft}>
                         <Feather name="users" size={20} color="#B00D58" />
                         <Text style={styles.profileOptionText}>Contatos de emergência</Text>
@@ -198,7 +209,7 @@ export default function PerfilScreen() {
                     </View>
                 </TouchableOpacity>
 
-                <TouchableOpacity style={styles.profileOptionItem}>
+                <TouchableOpacity style={styles.profileOptionItem} onPress={handleConfiguracoes}>
                     <View style={styles.profileOptionLeft}>
                         <Feather name="settings" size={20} color="#B00D58" />
                         <Text style={styles.profileOptionText}>Configurações</Text>

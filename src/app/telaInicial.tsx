@@ -20,6 +20,11 @@ import {
   RotaSalva,
   Viagem,
 } from '../lib/auth';
+import { api } from '../services/api';
+
+interface SolicitacaoAdmin {
+  id: number;
+}
 
 export default function TelaInicialScreen() {
   const router = useRouter();
@@ -28,6 +33,9 @@ export default function TelaInicialScreen() {
   const [pontosRisco, setPontosRisco] = useState<PontoRisco[]>([]);
   const [rotasSalvas, setRotasSalvas] = useState<RotaSalva[]>([]);
   const [carregandoPontos, setCarregandoPontos] = useState(true);
+  const [ehAdmin, setEhAdmin] = useState(false);
+  const [solicitacoesPendentes, setSolicitacoesPendentes] = useState(0);
+  const [erroNotificacoesAdmin, setErroNotificacoesAdmin] = useState(false);
 
   // Busca e seleção de destino
   const [buscaDestino, setBuscaDestino] = useState('');
@@ -37,14 +45,36 @@ export default function TelaInicialScreen() {
 
   const [filtroRisco, setFiltroRisco] = useState<'todos' | 'alto' | 'medio' | 'baixo'>('todos');
 
+  const carregarNotificacoesAdmin = async () => {
+    try {
+      setErroNotificacoesAdmin(false);
+      const { data } = await api.get<SolicitacaoAdmin[]>('/v1/admin/solicitacoes');
+      setSolicitacoesPendentes(data.length);
+    } catch (error) {
+      setErroNotificacoesAdmin(true);
+      console.warn(
+        'Não foi possível carregar as notificações administrativas:',
+        error instanceof Error ? error.message : 'Erro desconhecido.',
+      );
+    }
+  };
+
   // Carregar dados iniciais (Perfil, Pontos de Risco e Rotas Salvas)
   useEffect(() => {
     const usuarioSalvo = obterUsuario();
     if (usuarioSalvo?.nome) {
       setUsuarioNome(usuarioSalvo.nome);
     }
-
     carregarDados();
+
+    if (usuarioSalvo?.papel === 'admin') {
+      setEhAdmin(true);
+      void carregarNotificacoesAdmin();
+      const intervalId = setInterval(() => {
+        void carregarNotificacoesAdmin();
+      }, 30_000);
+      return () => clearInterval(intervalId);
+    }
   }, []);
 
   const carregarDados = async () => {
@@ -211,13 +241,43 @@ export default function TelaInicialScreen() {
             </View>
 
             {/* Ícone de perfil no canto superior direito */}
-            <TouchableOpacity
-              style={styles.homeProfileButton}
-              onPress={() => router.push('/perfil')}
-              activeOpacity={0.8}
-            >
-              <MaterialCommunityIcons name="account" size={26} color="#B00D58" />
-            </TouchableOpacity>
+            <View style={styles.homeHeaderActions}>
+              {ehAdmin && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    erroNotificacoesAdmin
+                      ? 'Tentar carregar notificações de cadastros'
+                      : `${solicitacoesPendentes} cadastros aguardando análise`
+                  }
+                  style={styles.homeNotificationButton}
+                  onPress={() => {
+                    if (erroNotificacoesAdmin) {
+                      void carregarNotificacoesAdmin();
+                    } else {
+                      router.push('/admin');
+                    }
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <MaterialCommunityIcons name="bell-outline" size={24} color="#B00D58" />
+                  {solicitacoesPendentes > 0 && (
+                    <View style={styles.homeNotificationBadge}>
+                      <Text style={styles.homeNotificationBadgeText}>
+                        {solicitacoesPendentes > 9 ? '9+' : solicitacoesPendentes}
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={styles.homeProfileButton}
+                onPress={() => router.push('/perfil')}
+                activeOpacity={0.8}
+              >
+                <MaterialCommunityIcons name="account" size={26} color="#B00D58" />
+              </TouchableOpacity>
+            </View>
           </View>
 
           {/* Campo 'Para onde quer ir hoje?' */}
@@ -278,6 +338,32 @@ export default function TelaInicialScreen() {
             </ScrollView>
           )}
         </View>
+
+        {ehAdmin && (solicitacoesPendentes > 0 || erroNotificacoesAdmin) && (
+          <TouchableOpacity
+            style={styles.adminNotification}
+            accessibilityRole="button"
+            onPress={() => {
+              if (erroNotificacoesAdmin) {
+                void carregarNotificacoesAdmin();
+              } else {
+                router.push('/admin');
+              }
+            }}
+          >
+            <MaterialCommunityIcons
+              name={erroNotificacoesAdmin ? 'alert-circle-outline' : 'account-clock-outline'}
+              size={22}
+              color="#E65A97"
+            />
+            <Text style={styles.adminNotificationText}>
+              {erroNotificacoesAdmin
+                ? 'Não foi possível carregar as notificações. Toque para tentar novamente.'
+                : `${solicitacoesPendentes} novo${solicitacoesPendentes === 1 ? '' : 's'} cadastro${solicitacoesPendentes === 1 ? '' : 's'} aguardando análise`}
+            </Text>
+            <MaterialCommunityIcons name="chevron-right" size={22} color="#BBBBBB" />
+          </TouchableOpacity>
+        )}
 
         {/* Lista suspensa de rotas sugeridas ao buscar */}
         {buscaFocada && (
