@@ -1,86 +1,68 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, Alert, ActivityIndicator } from 'react-native';
+import { Alert, ActivityIndicator, View, Text, TextInput, TouchableOpacity } from 'react-native';
 import { AntDesign, FontAwesome5, Feather } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 //"CSS" 
 import { styles } from '../style';
-import { salvarToken, salvarUsuario } from '../lib/auth';
+import axios from 'axios';
+import { api } from '../services/api';
+import { salvarToken, salvarUsuario, type PerfilUsuario } from '../lib/auth';
+
+interface CadastroResponse {
+  token: string;
+  usuario: PerfilUsuario;
+}
 
 export default function Pagcadastro() {
   const router = useRouter();
-
   const [nome, setNome] = useState('');
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
   const [mostrarSenha, setMostrarSenha] = useState(false);
   const [carregando, setCarregando] = useState(false);
 
-  // Cadastrar usuário no backend
   const handleCadastrar = async () => {
     if (!nome.trim() || !email.trim() || !senha) {
       Alert.alert('Atenção', 'Preencha todos os campos obrigatórios.');
       return;
     }
 
-    if (senha.length < 6) {
-      Alert.alert('Atenção', 'A senha deve conter no mínimo 6 caracteres.');
+    if (senha.length < 12 || senha.length > 128) {
+      Alert.alert('Atenção', 'A senha deve conter entre 12 e 128 caracteres.');
       return;
     }
 
     try {
       setCarregando(true);
-      const resposta = await fetch('http://127.0.0.1:3333/v1/auth/cadastro', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          nome: nome.trim(),
-          email: email.trim(),
-          senha,
-        }),
+      const { data } = await api.post<CadastroResponse>('/v1/auth/cadastro', {
+        nome: nome.trim(),
+        email: email.trim(),
+        senha,
       });
 
-      const dados = await resposta.json().catch(() => ({}));
-
-      if (!resposta.ok) {
-        Alert.alert(
-          'Erro no cadastro',
-          dados.erro || 'Não foi possível realizar o cadastro. Tente novamente.',
-        );
-        return;
-      }
-
-      if (dados.token) {
-        salvarToken(dados.token);
-      }
-      if (dados.usuario) {
-        salvarUsuario(dados.usuario);
-      }
-
-      Alert.alert('Sucesso', 'Cadastro realizado com sucesso!', [
-        {
-          text: 'Continuar',
-          onPress: () => router.push('/identidade'),
-        },
-      ]);
+      salvarToken(data.token);
+      salvarUsuario(data.usuario);
       router.push('/identidade');
     } catch (erro) {
-      Alert.alert(
-        'Erro de conexão',
-        'Não foi possível conectar ao servidor. Verifique se o backend está em execução.',
-      );
+      const respostaErro = axios.isAxiosError<{ erro?: string }>(erro)
+        ? erro.response?.data?.erro
+        : undefined;
+      const mensagem = respostaErro
+        ?? (axios.isAxiosError(erro) && !erro.response
+          ? 'Não foi possível conectar ao servidor. Verifique a configuração da API.'
+          : 'Não foi possível realizar o cadastro. Tente novamente.');
+
+      Alert.alert('Erro no cadastro', mensagem);
     } finally {
       setCarregando(false);
     }
   };
 
-  // Ir para a pag login
   const handleIrParaLogin = () => {
     router.push('/');
   };
 
-  // Entrar com as redes sociais *não remover que quebra o código*
+//entrar com as redes sociais *não remover que quebra o código*
   const handleSocialLogin = (rede: string) => {
     console.log(`Clicou para cadastrar com: ${rede}`);
   };
@@ -94,10 +76,10 @@ export default function Pagcadastro() {
 
       <View style={styles.formContainer}>
 
-        <TextInput 
-          style={styles.input} 
-          placeholder="Nome" 
-          placeholderTextColor="#A0A0A0" 
+         <TextInput
+          style={styles.input}
+          placeholder="Nome"
+          placeholderTextColor="#A0A0A0"
           value={nome}
           onChangeText={setNome}
           autoCapitalize="words"
@@ -112,24 +94,24 @@ export default function Pagcadastro() {
           keyboardType="email-address"
           autoCapitalize="none"
         />
-        {/* Senha com o olho para mostrar a senha */}
+    {/* Senha com o olho para mostrar a senha */}
 
         <View style={styles.passwordContainer}>
-          <TextInput 
-            style={styles.passwordInput} 
-            placeholder="Senha" 
-            placeholderTextColor="#A0A0A0" 
-            secureTextEntry={!mostrarSenha}
-            value={senha}
-            onChangeText={setSenha}
-            autoCapitalize="none"
-          />
-          <TouchableOpacity onPress={() => setMostrarSenha(prev => !prev)}>
+        <TextInput
+          style={styles.input}
+          placeholder="Senha"
+          placeholderTextColor="#A0A0A0"
+          secureTextEntry={!mostrarSenha}
+          value={senha}
+          onChangeText={setSenha}
+          autoCapitalize="none"
+        />
+        <TouchableOpacity onPress={() => setMostrarSenha((atual) => !atual)}>
             <Feather name={mostrarSenha ? 'eye' : 'eye-off'} size={20} color="#A0A0A0" />
-          </TouchableOpacity>
+        </TouchableOpacity>
         </View>
 
-        {/* Redes sociais */}
+    {/* Redes sociais */}
 
         <View style={styles.socialContainer}>
           <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialLogin('Google')}>
@@ -145,8 +127,8 @@ export default function Pagcadastro() {
           </TouchableOpacity>
         </View>
 
-        <TouchableOpacity 
-          style={[styles.button, carregando && { opacity: 0.7 }]} 
+        <TouchableOpacity
+          style={[styles.button, carregando && { opacity: 0.7 }]}
           onPress={handleCadastrar}
           disabled={carregando}
         >
@@ -157,7 +139,7 @@ export default function Pagcadastro() {
           )}
         </TouchableOpacity>
 
-        {/* Link para a tela de login */}
+    {/* Link para a tela de login */}
 
         <TouchableOpacity style={styles.linkButton} onPress={handleIrParaLogin}>
           <Text style={styles.linkText}>Já tem conta? Faça Login</Text>

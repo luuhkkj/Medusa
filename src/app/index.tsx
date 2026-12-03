@@ -5,6 +5,14 @@ import { useRouter } from 'expo-router';
 //"CSS" 
 import { styles } from '../style';
 import { salvarToken, salvarUsuario } from '../lib/auth';
+import type { PerfilUsuario } from '../lib/auth';
+import { api } from '../services/api';
+import axios from 'axios';
+
+interface LoginResponse {
+  token?: string;
+  usuario?: PerfilUsuario;
+}
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -22,26 +30,13 @@ export default function LoginScreen() {
 
     try {
       setCarregando(true);
-      const resposta = await fetch('http://127.0.0.1:3333/v1/auth/login', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+      const { data: dados } = await api.post<LoginResponse>(
+        '/v1/auth/login',
+        {
           email: email.trim(),
           senha,
-        }),
-      });
-
-      const dados = await resposta.json().catch(() => ({}));
-
-      if (!resposta.ok) {
-        Alert.alert(
-          'Erro no login',
-          dados.erro || 'Falha ao autenticar. Verifique suas credenciais.',
-        );
-        return;
-      }
+        },
+      );
 
       if (dados.token) {
         salvarToken(dados.token);
@@ -50,12 +45,19 @@ export default function LoginScreen() {
         salvarUsuario(dados.usuario);
       }
 
-      // Se o login der certo, navegue para a próxima tela (/telaInicial)
-      router.replace('/telaInicial');
+      router.replace(dados.usuario?.papel === 'admin' ? '/admin' : '/telaInicial');
     } catch (erro) {
+      const respostaErro = axios.isAxiosError<{ erro?: string }>(erro)
+        ? erro.response?.data?.erro
+        : undefined;
+      const falhaApi = axios.isAxiosError(erro) && Boolean(erro.response);
+
       Alert.alert(
-        'Erro de conexão',
-        'Não foi possível conectar ao servidor. Verifique se o backend está em execução.',
+        falhaApi ? 'Erro no login' : 'Erro de conexão',
+        respostaErro
+          ?? (falhaApi
+            ? 'Falha ao autenticar. Verifique suas credenciais.'
+            : 'Não foi possível conectar ao servidor. Verifique a configuração da API.'),
       );
     } finally {
       setCarregando(false);

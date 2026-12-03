@@ -1,5 +1,3 @@
-const fs = require('node:fs');
-const path = require('node:path');
 const {
   randomBytes,
   scryptSync,
@@ -8,51 +6,117 @@ const {
 const express = require('express');
 const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
-const sharp = require('sharp');
+const { pool, assertDatabaseConfiguration } = require('./database.cjs');
 
-if (process.env.NODE_ENV === 'production') {
-  throw new Error(
-    'Demonstração local: uso em produção bloqueado.',
-  );
+const usuarios = [];
+const snapshotsUsuarios = new Map();
+
+function mapearUsuario(row) {
+  const dadosApp = typeof row.dados_app === 'string'
+    ? JSON.parse(row.dados_app)
+    : row.dados_app || {};
+
+  return {
+    id: row.id,
+    nome: row.nome,
+    email: row.email,
+    senhaHash: row.senha_hash,
+    papel: row.papel,
+    statusCadastro: row.status_cadastro,
+    criadoEm: row.criado_em,
+    contatos: dadosApp.contatos || [],
+    viagens: dadosApp.viagens || [],
+    dispositivo: dadosApp.dispositivo || null,
+    alertasPanico: dadosApp.alertasPanico || [],
+  };
 }
 
-const USUARIOS_FILE = path.join(__dirname, 'usuarios.json');
+function snapshotUsuario(usuario) {
+  return JSON.stringify(usuario);
+}
 
-function inicializarArquivoUsuarios() {
-  try {
-    if (!fs.existsSync(USUARIOS_FILE)) {
-      fs.writeFileSync(USUARIOS_FILE, '[]\n', 'utf-8');
-    } else {
-      const conteudo = fs.readFileSync(USUARIOS_FILE, 'utf-8').trim();
-      if (!conteudo) {
-        fs.writeFileSync(USUARIOS_FILE, '[]\n', 'utf-8');
-      }
-    }
-  } catch (erro) {
-    console.error('Erro ao inicializar usuarios.json:', erro);
+async function inicializarUsuarios() {
+  assertDatabaseConfiguration();
+  const [rows] = await pool.query(
+    `SELECT id, nome, email, senha_hash, papel, status_cadastro,
+            dados_app, criado_em
+     FROM usuario`,
+  );
+
+  usuarios.splice(0, usuarios.length, ...rows.map(mapearUsuario));
+
+  for (const usuario of usuarios) {
+    snapshotsUsuarios.set(String(usuario.id), snapshotUsuario(usuario));
   }
 }
 
 function carregarUsuarios() {
+  return usuarios;
+}
+
+async function salvarUsuarios(usuariosAlterados) {
+  const alterados = usuariosAlterados.filter(usuario => (
+    snapshotsUsuarios.get(String(usuario.id)) !== snapshotUsuario(usuario)
+  ));
+
+  if (alterados.length === 0) return;
+
+  const connection = await pool.getConnection();
+
   try {
-    if (!fs.existsSync(USUARIOS_FILE)) {
-      inicializarArquivoUsuarios();
-      return [];
+    await connection.beginTransaction();
+
+    for (const usuario of alterados) {
+      const dadosApp = {
+        contatos: usuario.contatos || [],
+        viagens: usuario.viagens || [],
+        dispositivo: usuario.dispositivo || null,
+        alertasPanico: usuario.alertasPanico || [],
+      };
+
+      await connection.execute(
+        `UPDATE usuario
+         SET nome = ?, email = ?, senha_hash = ?, papel = ?,
+             status_cadastro = ?, dados_app = ?
+         WHERE id = ?`,
+        [
+          usuario.nome,
+          usuario.email,
+          usuario.senhaHash,
+          usuario.papel || 'usuario',
+          usuario.statusCadastro || 'pendente',
+          JSON.stringify(dadosApp),
+          usuario.id,
+        ],
+      );
     }
-    const conteudo = fs.readFileSync(USUARIOS_FILE, 'utf-8');
-    return JSON.parse(conteudo || '[]');
-  } catch (erro) {
-    console.error('Erro ao ler usuarios.json:', erro);
-    return [];
+
+    await connection.commit();
+
+    for (const usuario of alterados) {
+      snapshotsUsuarios.set(String(usuario.id), snapshotUsuario(usuario));
+    }
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
   }
 }
 
-function salvarUsuarios(usuarios) {
-  fs.writeFileSync(USUARIOS_FILE, JSON.stringify(usuarios, null, 2), 'utf-8');
+function usuarioPublico(usuario) {
+  const { senhaHash, ...dadosPublicos } = usuario;
+  return dadosPublicos;
 }
 
-// Inicializa o arquivo de persistência
-inicializarArquivoUsuarios();
+function mapearRotaSalva(row) {
+  return {
+    id: String(row.id),
+    titulo: row.rotulo,
+    endereco: row.descricao || '',
+    criadoEm: row.criado_em,
+  };
+}
 
 function hashSenha(senha) {
   const salt = randomBytes(16).toString('hex');
@@ -80,7 +144,10 @@ function verificarSenha(senha, hashArmazenado) {
 const app = express();
 const sessoes = new Map();
 
-const partes = ['frente', 'verso', 'selfie'];
+const databaseReady = inicializarUsuarios();
+databaseReady.catch(error => {
+  console.error('Não foi possível conectar ao MySQL:', error.message);
+});
 
 app.disable('x-powered-by');
 app.use(helmet());
@@ -88,24 +155,20 @@ app.use(helmet());
 app.use((req, res, next) => {
   res.set('Cache-Control', 'no-store');
 
-  const ip = req.socket.remoteAddress;
-
-  const local = !ip || [
-    '127.0.0.1',
-    '::1',
-    '::ffff:127.0.0.1',
-  ].includes(ip);
-
   const origin = req.get('origin');
-  const originValida = !origin || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  const origensConfiguradas = (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map(value => value.trim())
+    .filter(Boolean);
+  const origemLocalExpo = origin
+    && process.env.NODE_ENV !== 'production'
+    && /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin);
 
-  if (!local || !originValida) {
-    return res.status(403).json({
-      erro: 'API disponível somente para demonstração local.',
-    });
+  if (origin && !origensConfiguradas.includes(origin) && !origemLocalExpo) {
+    return res.status(403).json({ erro: 'Origem não autorizada.' });
   }
 
-  if (origin) {
+  if (origin && (origensConfiguradas.includes(origin) || origemLocalExpo)) {
     res.set('Access-Control-Allow-Origin', origin);
     res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
@@ -115,6 +178,13 @@ app.use((req, res, next) => {
   }
 
   next();
+});
+
+app.use((req, res, next) => {
+  databaseReady.then(
+    () => next(),
+    () => res.status(503).json({ erro: 'Banco de dados indisponível.' }),
+  );
 });
 
 app.use(
@@ -135,45 +205,11 @@ setInterval(() => {
   }
 }, 30_000).unref();
 
-// Sessão exclusiva da demonstração local.
-// Não representa cadastro ou autenticação de uma pessoa.
-app.post(
-  '/demo/sessao',
-  express.json({ limit: '2kb' }),
-  (req, res) => {
-    if (req.body?.somenteDadosFicticios !== true) {
-      return res.status(400).json({
-        erro: 'Esta demonstração aceita somente dados fictícios.',
-      });
-    }
-
-    if (sessoes.size >= 20) {
-      return res.status(429).json({
-        erro: 'Limite de sessões da demonstração atingido.',
-      });
-    }
-
-    const token = randomBytes(32).toString('base64url');
-
-    sessoes.set(token, {
-      expiraEm: Date.now() + 30 * 60_000,
-      recebidos: {
-        frente: false,
-        verso: false,
-        selfie: false,
-      },
-      finalizada: false,
-    });
-
-    return res.status(201).json({ token });
-  },
-);
-
 // Rotas de autenticação de usuários
 app.post(
   '/v1/auth/cadastro',
   express.json({ limit: '10kb' }),
-  (req, res) => {
+  async (req, res) => {
     const { nome, email, senha } = req.body || {};
 
     if (
@@ -191,33 +227,40 @@ app.post(
       });
     }
 
-    if (senha.length < 6) {
+    if (senha.length < 12 || senha.length > 128) {
       return res.status(400).json({
-        erro: 'A senha deve conter no mínimo 6 caracteres.',
+        erro: 'A senha deve conter entre 12 e 128 caracteres.',
       });
     }
 
     const emailNormalizado = email.trim().toLowerCase();
-    const usuarios = carregarUsuarios();
+    let resultado;
+    const senhaHash = hashSenha(senha);
+    try {
+      [resultado] = await pool.execute(
+        `INSERT INTO usuario
+          (nome, email, senha_hash, papel, status_cadastro, dados_app)
+         VALUES (?, ?, ?, 'usuario', 'pendente', JSON_OBJECT())`,
+        [nome.trim(), emailNormalizado, senhaHash],
+      );
+    } catch (error) {
+      if (error.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({
+          erro: 'Este e-mail já está cadastrado.',
+        });
+      }
 
-    const usuarioExistente = usuarios.find(
-      u => u.email.toLowerCase() === emailNormalizado,
-    );
-
-    if (usuarioExistente) {
-      return res.status(409).json({
-        erro: 'Este e-mail já está cadastrado.',
-      });
+      throw error;
     }
 
-    const id = randomBytes(16).toString('hex');
     const novoUsuario = {
-      id,
+      id: resultado.insertId,
       nome: nome.trim(),
       email: emailNormalizado,
-      senhaHash: hashSenha(senha),
+      senhaHash,
+      papel: 'usuario',
+      statusCadastro: 'pendente',
       contatos: [],
-      rotasSalvas: [],
       viagens: [],
       dispositivo: null,
       alertasPanico: [],
@@ -225,29 +268,19 @@ app.post(
     };
 
     usuarios.push(novoUsuario);
-    salvarUsuarios(usuarios);
+    snapshotsUsuarios.set(String(novoUsuario.id), snapshotUsuario(novoUsuario));
 
     const token = randomBytes(32).toString('base64url');
 
     sessoes.set(token, {
       usuarioId: novoUsuario.id,
       expiraEm: Date.now() + 24 * 60 * 60_000,
-      recebidos: {
-        frente: false,
-        verso: false,
-        selfie: false,
-      },
-      finalizada: false,
     });
 
     return res.status(201).json({
-      mensagem: 'Usuário cadastrado com sucesso!',
+      mensagem: 'Cadastro realizado. Envie o perfil para análise.',
       token,
-      usuario: {
-        id: novoUsuario.id,
-        nome: novoUsuario.nome,
-        email: novoUsuario.email,
-      },
+      usuario: usuarioPublico(novoUsuario),
     });
   },
 );
@@ -283,33 +316,36 @@ app.post(
       });
     }
 
+    if (
+      usuario.papel !== 'admin'
+      && usuario.statusCadastro !== 'aprovado'
+    ) {
+      const mensagem = usuario.statusCadastro === 'rejeitado'
+        ? 'O cadastro não foi aprovado. Entre em contato com o suporte.'
+        : 'Seu cadastro ainda aguarda aprovação do administrador.';
+
+      return res.status(403).json({
+        erro: mensagem,
+        statusCadastro: usuario.statusCadastro,
+      });
+    }
+
     const token = randomBytes(32).toString('base64url');
 
     sessoes.set(token, {
       usuarioId: usuario.id,
       expiraEm: Date.now() + 24 * 60 * 60_000,
-      recebidos: {
-        frente: false,
-        verso: false,
-        selfie: false,
-      },
-      finalizada: false,
     });
 
     return res.status(200).json({
       mensagem: 'Login realizado com sucesso!',
       token,
-      usuario: {
-        id: usuario.id,
-        nome: usuario.nome,
-        email: usuario.email,
-      },
+      usuario: usuarioPublico(usuario),
     });
   },
 );
 
-// Middleware de autenticação por Bearer Token
-function autenticarUsuario(req, res, next) {
+function autenticarSessao(req, res, next) {
   const authHeader = req.get('authorization');
   const token = authHeader?.match(/^Bearer\s+([A-Za-z0-9_-]+)$/i)?.[1];
 
@@ -343,15 +379,186 @@ function autenticarUsuario(req, res, next) {
   next();
 }
 
+function autenticarUsuario(req, res, next) {
+  return autenticarSessao(req, res, () => {
+    if (
+      req.usuarioLogado.papel !== 'admin'
+      && req.usuarioLogado.statusCadastro !== 'aprovado'
+    ) {
+      return res.status(403).json({
+        erro: 'O cadastro ainda não foi aprovado.',
+      });
+    }
+
+    next();
+  });
+}
+
+function autenticarAdministrador(req, res, next) {
+  return autenticarUsuario(req, res, () => {
+    if (req.usuarioLogado.papel !== 'admin') {
+      return res.status(403).json({ erro: 'Acesso restrito ao administrador.' });
+    }
+
+    next();
+  });
+}
+
+app.post('/v1/verificacoes', express.json({ limit: '2kb' }), autenticarSessao, async (req, res) => {
+  const usuario = req.usuarioLogado;
+
+  if (usuario.papel !== 'usuario' || usuario.statusCadastro !== 'pendente') {
+    return res.status(409).json({
+      erro: 'Este perfil não pode ser enviado para análise.',
+    });
+  }
+
+  const connection = await pool.getConnection();
+  let solicitacaoId;
+
+  try {
+    await connection.beginTransaction();
+    await connection.execute(
+      'SELECT id FROM usuario WHERE id = ? FOR UPDATE',
+      [usuario.id],
+    );
+    const [solicitacoes] = await connection.execute(
+      `SELECT id FROM solicitacoes_aprovacao
+       WHERE usuario_id = ? AND status = 'em_analise'
+       LIMIT 1`,
+      [usuario.id],
+    );
+
+    if (solicitacoes.length > 0) {
+      await connection.rollback();
+      return res.status(409).json({ erro: 'O perfil já está em análise.' });
+    }
+
+    const [resultado] = await connection.execute(
+      `INSERT INTO solicitacoes_aprovacao (usuario_id, status)
+       VALUES (?, 'em_analise')`,
+      [usuario.id],
+    );
+    solicitacaoId = resultado.insertId;
+
+    await connection.execute(
+      `UPDATE usuario SET status_cadastro = 'em_analise' WHERE id = ?`,
+      [usuario.id],
+    );
+
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  usuario.statusCadastro = 'em_analise';
+  snapshotsUsuarios.set(String(usuario.id), snapshotUsuario(usuario));
+
+  return res.status(201).json({
+    solicitacaoId,
+    status: 'em_analise',
+  });
+});
+
+app.get('/v1/admin/solicitacoes', autenticarAdministrador, async (req, res) => {
+  const [rows] = await pool.execute(
+    `SELECT s.id, s.usuario_id, s.solicitada_em,
+            u.nome, u.email, u.status_cadastro
+     FROM solicitacoes_aprovacao s
+     JOIN usuario u ON u.id = s.usuario_id
+     WHERE s.status = 'em_analise'
+     ORDER BY s.solicitada_em ASC`,
+  );
+
+  return res.status(200).json(rows);
+});
+
+app.post(
+  '/v1/admin/solicitacoes/:id/decisao',
+  express.json({ limit: '2kb' }),
+  autenticarAdministrador,
+  async (req, res) => {
+    const solicitacaoId = Number(req.params.id);
+    const { decisao, motivo } = req.body || {};
+
+    if (
+      !Number.isSafeInteger(solicitacaoId)
+      || !['aprovado', 'rejeitado'].includes(decisao)
+      || (motivo !== undefined && (typeof motivo !== 'string' || motivo.length > 500))
+    ) {
+      return res.status(400).json({ erro: 'Decisão ou solicitação inválida.' });
+    }
+
+    const connection = await pool.getConnection();
+    let usuarioId;
+
+    try {
+      await connection.beginTransaction();
+      const [solicitacoes] = await connection.execute(
+        `SELECT id, usuario_id FROM solicitacoes_aprovacao
+         WHERE id = ? AND status = 'em_analise'
+         FOR UPDATE`,
+        [solicitacaoId],
+      );
+
+      if (solicitacoes.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ erro: 'Solicitação não encontrada.' });
+      }
+
+      usuarioId = solicitacoes[0].usuario_id;
+
+      await connection.execute(
+        `UPDATE solicitacoes_aprovacao
+         SET status = ?, analisada_em = CURRENT_TIMESTAMP,
+             analisada_por = ?, motivo = ?
+         WHERE id = ?`,
+        [decisao, req.usuarioId, motivo?.trim() || null, solicitacaoId],
+      );
+      await connection.execute(
+        `UPDATE usuario SET status_cadastro = ? WHERE id = ?`,
+        [decisao, usuarioId],
+      );
+      await connection.execute(
+        `INSERT INTO auditoria_aprovacao
+          (solicitacao_id, usuario_id, administrador_id, decisao, motivo)
+         VALUES (?, ?, ?, ?, ?)`,
+        [solicitacaoId, usuarioId, req.usuarioId, decisao, motivo?.trim() || null],
+      );
+
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+
+    const usuario = usuarios.find(item => item.id === usuarioId);
+    if (usuario) {
+      usuario.statusCadastro = decisao;
+      snapshotsUsuarios.set(String(usuario.id), snapshotUsuario(usuario));
+    }
+
+    return res.status(200).json({ solicitacaoId, status: decisao });
+  },
+);
+
 // Endpoint protegido de perfil do usuário autenticado
-app.get('/v1/perfil', autenticarUsuario, (req, res) => {
+app.get('/v1/perfil', autenticarUsuario, async (req, res) => {
   const usuario = req.usuarioLogado;
   const contatos = Array.isArray(usuario.contatos) ? usuario.contatos : [];
-  const rotasSalvas = Array.isArray(usuario.rotasSalvas)
-    ? usuario.rotasSalvas
-    : Array.isArray(usuario.rotas)
-      ? usuario.rotas
-      : [];
+  const [rotas] = await pool.execute(
+    `SELECT id, rotulo, descricao, criado_em
+     FROM rotas_salvas
+     WHERE usuario_id = ? AND ativa = 1
+     ORDER BY criado_em DESC`,
+    [usuario.id],
+  );
+  const rotasSalvas = rotas.map(mapearRotaSalva);
 
   const dadosPerfil = {
     id: usuario.id,
@@ -361,6 +568,8 @@ app.get('/v1/perfil', autenticarUsuario, (req, res) => {
     rotasSalvas,
     rotas: rotasSalvas,
     criadoEm: usuario.criadoEm,
+    papel: usuario.papel,
+    statusCadastro: usuario.statusCadastro,
   };
 
   return res.status(200).json({
@@ -372,14 +581,15 @@ app.get('/v1/perfil', autenticarUsuario, (req, res) => {
 // Endpoints de Rotas Salvas do Usuário
 
 // Listar rotas salvas
-app.get('/v1/rotas', autenticarUsuario, (req, res) => {
-  const usuario = req.usuarioLogado;
-  const rotasSalvas = Array.isArray(usuario.rotasSalvas)
-    ? usuario.rotasSalvas
-    : Array.isArray(usuario.rotas)
-      ? usuario.rotas
-      : [];
-
+app.get('/v1/rotas', autenticarUsuario, async (req, res) => {
+  const [rows] = await pool.execute(
+    `SELECT id, rotulo, descricao, criado_em
+     FROM rotas_salvas
+     WHERE usuario_id = ? AND ativa = 1
+     ORDER BY criado_em DESC`,
+    [req.usuarioId],
+  );
+  const rotasSalvas = rows.map(mapearRotaSalva);
   return res.status(200).json(rotasSalvas);
 });
 
@@ -388,18 +598,26 @@ app.post(
   '/v1/rotas',
   express.json({ limit: '10kb' }),
   autenticarUsuario,
-  (req, res) => {
+  async (req, res) => {
     const { titulo, endereco, tipo, icone } = req.body || {};
 
-    if (!titulo || typeof titulo !== 'string' || !titulo.trim()) {
+    if (
+      typeof titulo !== 'string'
+      || !titulo.trim()
+      || titulo.trim().length > 100
+    ) {
       return res.status(400).json({
-        erro: 'O campo título é obrigatório.',
+        erro: 'Informe um título com até 100 caracteres.',
       });
     }
 
-    if (!endereco || typeof endereco !== 'string' || !endereco.trim()) {
+    if (
+      typeof endereco !== 'string'
+      || !endereco.trim()
+      || endereco.trim().length > 255
+    ) {
       return res.status(400).json({
-        erro: 'O campo endereço é obrigatório.',
+        erro: 'Informe um endereço com até 255 caracteres.',
       });
     }
 
@@ -434,31 +652,19 @@ app.post(
       }
     }
 
-    const id = randomBytes(16).toString('hex');
+    const [resultado] = await pool.execute(
+      `INSERT INTO rotas_salvas (usuario_id, rotulo, descricao, ativa)
+       VALUES (?, ?, ?, 1)`,
+      [req.usuarioId, titulo.trim(), endereco.trim()],
+    );
     const novaRota = {
-      id,
+      id: String(resultado.insertId),
       titulo: titulo.trim(),
       endereco: endereco.trim(),
       tipo: tipoResolvido || 'outro',
       icone: iconeResolvido,
       criadoEm: new Date().toISOString(),
     };
-
-    const usuarios = carregarUsuarios();
-    const index = usuarios.findIndex(u => u.id === req.usuarioId);
-
-    if (index === -1) {
-      return res.status(404).json({
-        erro: 'Usuário não encontrado.',
-      });
-    }
-
-    if (!Array.isArray(usuarios[index].rotasSalvas)) {
-      usuarios[index].rotasSalvas = [];
-    }
-
-    usuarios[index].rotasSalvas.push(novaRota);
-    salvarUsuarios(usuarios);
 
     return res.status(201).json({
       mensagem: 'Rota salva com sucesso!',
@@ -468,101 +674,54 @@ app.post(
 );
 
 // Remover rota salva
-app.delete('/v1/rotas/:id', autenticarUsuario, (req, res) => {
-  const { id } = req.params;
-  const usuarios = carregarUsuarios();
-  const index = usuarios.findIndex(u => u.id === req.usuarioId);
-
-  if (index === -1) {
-    return res.status(404).json({
-      erro: 'Usuário não encontrado.',
-    });
+app.delete('/v1/rotas/:id', autenticarUsuario, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return res.status(404).json({ erro: 'Rota não encontrada.' });
   }
 
-  const rotas = Array.isArray(usuarios[index].rotasSalvas)
-    ? usuarios[index].rotasSalvas
-    : [];
-
-  const rotaExiste = rotas.some(r => r.id === id);
-  if (!rotaExiste) {
+  const [resultado] = await pool.execute(
+    'DELETE FROM rotas_salvas WHERE id = ? AND usuario_id = ?',
+    [id, req.usuarioId],
+  );
+  if (resultado.affectedRows === 0) {
     return res.status(404).json({
       erro: 'Rota não encontrada.',
     });
   }
 
-  usuarios[index].rotasSalvas = rotas.filter(r => r.id !== id);
-  salvarUsuarios(usuarios);
-
   return res.status(200).json({
     mensagem: 'Rota removida com sucesso!',
-    id,
+    id: String(id),
   });
 });
 
-// Lista de pontos de risco/alerta da região para exibição no mapa
-const PONTOS_RISCO_PADRAO = [
-  {
-    id: 'pr-1',
-    titulo: 'Praça da Sé - Entorno',
-    descricao: 'Baixa iluminação noturna e histórico de ocorrências frequentes.',
-    nivelRisco: 'alto',
-    latitude: -23.55052,
-    longitude: -46.633308,
-  },
-  {
-    id: 'pr-2',
-    titulo: 'Passarela Metrô Anhangabaú',
-    descricao: 'Passagem estreita com baixa visibilidade e pontos cegos.',
-    nivelRisco: 'alto',
-    latitude: -23.54890,
-    longitude: -46.63880,
-  },
-  {
-    id: 'pr-3',
-    titulo: 'Rua Augusta (Baixo Augusta)',
-    descricao: 'Movimentação intensa: risco moderado de furtos em aglomerações.',
-    nivelRisco: 'medio',
-    latitude: -23.55320,
-    longitude: -46.65210,
-  },
-  {
-    id: 'pr-4',
-    titulo: 'Viaduto do Chá',
-    descricao: 'Área com monitoramento por câmeras, porém requer atenção após as 21h.',
-    nivelRisco: 'medio',
-    latitude: -23.54670,
-    longitude: -46.63720,
-  },
-  {
-    id: 'pr-5',
-    titulo: 'Av. Paulista x Al. Campinas',
-    descricao: 'Região com boa iluminação pública e patrulhamento constante.',
-    nivelRisco: 'baixo',
-    latitude: -23.56510,
-    longitude: -46.65290,
-  },
-  {
-    id: 'pr-6',
-    titulo: 'Parque Ibirapuera - Portão 3',
-    descricao: 'Vias de acesso amplas e movimento regular durante o dia.',
-    nivelRisco: 'baixo',
-    latitude: -23.58741,
-    longitude: -46.65763,
-  },
-];
-
 // Endpoint autenticado: Obter pontos de alerta/risco mapeados
-app.get('/v1/mapa/pontos-risco', autenticarUsuario, (req, res) => {
+app.get('/v1/mapa/pontos-risco', autenticarUsuario, async (req, res) => {
   const { nivelRisco } = req.query || {};
-  let pontos = PONTOS_RISCO_PADRAO;
+  const [rows] = await pool.execute(
+    `SELECT r.id AS rota_id, r.nome, r.descricao, r.segura,
+            r.recomendada, r.perigosa, p.id AS ponto_id, p.posicao,
+            p.latitude, p.longitude
+     FROM rotas_aprendidas r
+     JOIN pontos_rota p
+       ON p.rota_id = r.id AND p.tipo_rota = 'aprendida'
+     WHERE r.perigosa = 1 OR r.segura = 0
+     ORDER BY r.id, p.posicao`,
+  );
+  const pontos = rows.map(row => ({
+    id: String(row.ponto_id),
+    titulo: row.nome || `Rota ${row.rota_id}`,
+    descricao: row.descricao || 'Ponto de uma rota avaliada como perigosa.',
+    nivelRisco: row.perigosa ? 'alto' : 'medio',
+    latitude: Number(row.latitude),
+    longitude: Number(row.longitude),
+  }));
+  const filtrados = typeof nivelRisco === 'string'
+    ? pontos.filter(ponto => ponto.nivelRisco === nivelRisco.toLowerCase())
+    : pontos;
 
-  if (nivelRisco && typeof nivelRisco === 'string') {
-    pontos = pontos.filter(
-      p => p.nivelRisco.toLowerCase() === nivelRisco.toLowerCase(),
-    );
-  }
-
-  return res.status(200).json(pontos);
+  return res.status(200).json(filtrados);
 });
 
 // Endpoint autenticado: Iniciar trajeto / viagem
@@ -570,7 +729,7 @@ app.post(
   '/v1/viagens/iniciar',
   express.json({ limit: '10kb' }),
   autenticarUsuario,
-  (req, res) => {
+  async (req, res) => {
     const { destino, origem, rotaId, latitude, longitude, titulo, endereco } =
       req.body || {};
 
@@ -610,7 +769,7 @@ app.post(
     }
 
     usuarios[index].viagens.push(novaViagem);
-    salvarUsuarios(usuarios);
+    await salvarUsuarios(usuarios);
 
     return res.status(201).json({
       mensagem: 'Trajeto iniciado com sucesso!',
@@ -636,13 +795,13 @@ app.get('/v1/dispositivos/status', autenticarUsuario, (req, res) => {
   return res.status(200).json({
     dispositivo: {
       id: dispositivo.id,
-      nome: dispositivo.nome || 'Chaveiro Medusa Pro',
+      nome: dispositivo.nome,
       conectado: dispositivo.conectado === true,
-      nivelBateria: typeof dispositivo.nivelBateria === 'number' ? dispositivo.nivelBateria : 88,
-      ultimoPing: dispositivo.ultimoPing || new Date().toISOString(),
-      versaoFirmware: dispositivo.versaoFirmware || 'v1.4.2',
-      codigoIdentificador: dispositivo.codigoIdentificador || 'MEDUSA-CH-PRO',
-      pareadoEm: dispositivo.pareadoEm || dispositivo.criadoEm || new Date().toISOString(),
+      nivelBateria: dispositivo.nivelBateria,
+      ultimoPing: dispositivo.ultimoPing,
+      versaoFirmware: dispositivo.versaoFirmware,
+      codigoIdentificador: dispositivo.codigoIdentificador,
+      pareadoEm: dispositivo.pareadoEm,
     },
     conectado: dispositivo.conectado === true,
   });
@@ -654,47 +813,8 @@ app.post(
   express.json({ limit: '10kb' }),
   autenticarUsuario,
   (req, res) => {
-    const { nome, codigoIdentificador } = req.body || {};
-
-    const nomeFinal =
-      nome && typeof nome === 'string' && nome.trim()
-        ? nome.trim()
-        : 'Chaveiro Medusa Pro';
-
-    const codigoFinal =
-      codigoIdentificador &&
-      typeof codigoIdentificador === 'string' &&
-      codigoIdentificador.trim()
-        ? codigoIdentificador.trim().toUpperCase()
-        : `MEDUSA-CH-${Math.floor(1000 + Math.random() * 9000)}`;
-
-    const novoDispositivo = {
-      id: randomBytes(16).toString('hex'),
-      nome: nomeFinal,
-      codigoIdentificador: codigoFinal,
-      conectado: true,
-      nivelBateria: 88,
-      ultimoPing: new Date().toISOString(),
-      versaoFirmware: 'v1.4.2',
-      pareadoEm: new Date().toISOString(),
-    };
-
-    const usuarios = carregarUsuarios();
-    const index = usuarios.findIndex(u => u.id === req.usuarioId);
-
-    if (index === -1) {
-      return res.status(404).json({
-        erro: 'Usuário não encontrado.',
-      });
-    }
-
-    usuarios[index].dispositivo = novoDispositivo;
-    salvarUsuarios(usuarios);
-
-    return res.status(201).json({
-      mensagem: 'Dispositivo pareado com sucesso!',
-      dispositivo: novoDispositivo,
-      conectado: true,
+    return res.status(503).json({
+      erro: 'O pareamento ficará disponível quando a integração do dispositivo estiver pronta.',
     });
   },
 );
@@ -704,7 +824,7 @@ app.post(
   '/v1/dispositivos/alerta-panico',
   express.json({ limit: '10kb' }),
   autenticarUsuario,
-  (req, res) => {
+  async (req, res) => {
     const usuarios = carregarUsuarios();
     const index = usuarios.findIndex(u => u.id === req.usuarioId);
 
@@ -722,6 +842,23 @@ app.post(
       });
     }
 
+    const latitude = req.body?.latitude;
+    const longitude = req.body?.longitude;
+    if (
+      typeof latitude !== 'number'
+      || !Number.isFinite(latitude)
+      || latitude < -90
+      || latitude > 90
+      || typeof longitude !== 'number'
+      || !Number.isFinite(longitude)
+      || longitude < -180
+      || longitude > 180
+    ) {
+      return res.status(400).json({
+        erro: 'Informe a localização atual do dispositivo para registrar o alerta.',
+      });
+    }
+
     // Atualiza o último ping do dispositivo
     dispositivo.ultimoPing = new Date().toISOString();
 
@@ -732,10 +869,7 @@ app.post(
       dispositivoNome: dispositivo.nome,
       dataHora: new Date().toISOString(),
       status: 'acionado',
-      localizacao: {
-        latitude: req.body?.latitude || -23.55052,
-        longitude: req.body?.longitude || -46.633308,
-      },
+      localizacao: { latitude, longitude },
     };
 
     if (!Array.isArray(usuarios[index].alertasPanico)) {
@@ -743,7 +877,7 @@ app.post(
     }
 
     usuarios[index].alertasPanico.push(novoAlerta);
-    salvarUsuarios(usuarios);
+    await salvarUsuarios(usuarios);
 
     return res.status(201).json({
       mensagem: 'Alerta de pânico registrado com sucesso!',
@@ -754,7 +888,7 @@ app.post(
 );
 
 // Desparear dispositivo
-app.post('/v1/dispositivos/desparear', autenticarUsuario, (req, res) => {
+app.post('/v1/dispositivos/desparear', autenticarUsuario, async (req, res) => {
   const usuarios = carregarUsuarios();
   const index = usuarios.findIndex(u => u.id === req.usuarioId);
 
@@ -765,7 +899,7 @@ app.post('/v1/dispositivos/desparear', autenticarUsuario, (req, res) => {
   }
 
   usuarios[index].dispositivo = null;
-  salvarUsuarios(usuarios);
+  await salvarUsuarios(usuarios);
 
   return res.status(200).json({
     mensagem: 'Dispositivo despareado com sucesso!',
@@ -774,181 +908,39 @@ app.post('/v1/dispositivos/desparear', autenticarUsuario, (req, res) => {
   });
 });
 
-app.use('/v1/verificacao', (req, res, next) => {
-  const token = req
-    .get('authorization')
-    ?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1];
-
-  const sessao = token ? sessoes.get(token) : undefined;
-
-  if (!sessao || sessao.expiraEm <= Date.now()) {
-    return res.status(401).json({
-      erro: 'Sessão expirada. Inicie novamente pela identidade.',
-    });
-  }
-
-  req.tokenDemo = token;
-  req.sessaoDemo = sessao;
-
-  next();
-});
-
-app.put(
-  '/v1/verificacao/:parte',
-  express.raw({
-    type: 'image/jpeg',
-    limit: '5mb',
-  }),
-  async (req, res) => {
-    let imagemProcessada;
-
-    try {
-      const parte = req.params.parte;
-      const sessao = req.sessaoDemo;
-
-      if (!partes.includes(parte)) {
-        return res.status(400).json({
-          erro: 'Parte inválida.',
-        });
-      }
-
-      if (sessao.finalizada) {
-        return res.status(409).json({
-          erro: 'Esta coleta já foi encerrada.',
-        });
-      }
-
-      const arquivo = req.body;
-
-      const jpegValido =
-        Buffer.isBuffer(arquivo)
-        && arquivo.length >= 3
-        && arquivo[0] === 0xff
-        && arquivo[1] === 0xd8
-        && arquivo[2] === 0xff;
-
-      if (!jpegValido) {
-        return res.status(415).json({
-          erro: 'Envie uma imagem JPEG válida.',
-        });
-      }
-
-      const opcoes = {
-        limitInputPixels: 20_000_000,
-        failOn: 'warning',
-      };
-
-      const dados = await sharp(arquivo, opcoes).metadata();
-
-      if (
-        dados.format !== 'jpeg'
-        || !dados.width
-        || !dados.height
-        || dados.width < 200
-        || dados.height < 200
-      ) {
-        return res.status(422).json({
-          erro: 'Imagem inválida ou pequena demais.',
-        });
-      }
-
-      imagemProcessada = await sharp(arquivo, opcoes)
-        .rotate()
-        .resize({
-          width: 1600,
-          height: 1600,
-          fit: 'inside',
-          withoutEnlargement: true,
-        })
-        .jpeg({ quality: 85 })
-        .toBuffer();
-
-      if (
-        sessao.expiraEm <= Date.now()
-        || sessoes.get(req.tokenDemo) !== sessao
-      ) {
-        return res.status(401).json({
-          erro: 'A sessão expirou durante o envio.',
-        });
-      }
-
-      if (sessao.finalizada) {
-        return res.status(409).json({
-          erro: 'Coleta já encerrada.',
-        });
-      }
-
-      // Somente registra o recebimento; não salva a imagem.
-      sessao.recebidos[parte] = true;
-
-      return res.json({
-        recebidos: sessao.recebidos,
-        imagemArmazenada: false,
-        identidadeVerificada: false,
-      });
-    } catch {
-      return res.status(422).json({
-        erro: 'Não foi possível processar a imagem.',
-      });
-    } finally {
-      if (Buffer.isBuffer(req.body)) {
-        req.body.fill(0);
-      }
-
-      imagemProcessada?.fill(0);
-    }
-  },
-);
-
-app.post('/v1/verificacao/concluir', (req, res) => {
-  const sessao = req.sessaoDemo;
-
-  if (!partes.every(parte => sessao.recebidos[parte])) {
-    return res.status(409).json({
-      erro: 'Ainda faltam imagens.',
-    });
-  }
-
-  sessao.finalizada = true;
-
-  // A sessão deixa de ser necessária após a conclusão.
-  sessoes.delete(req.tokenDemo);
-
-  return res.json({
-    status: 'demo_recebida',
-    identidadeVerificada: false,
-  });
-});
-
 app.use((erro, req, res, next) => {
-  if (Buffer.isBuffer(req.body)) {
-    req.body.fill(0);
-  }
-
   if (res.headersSent) {
     return next(erro);
   }
 
-  const status =
-    erro.type === 'entity.too.large' ? 413
-      : erro.type === 'entity.parse.failed' ? 400
-        : 500;
+  const status = erro.type === 'entity.too.large' ? 413
+    : erro.type === 'entity.parse.failed' ? 400
+      : 500;
 
+  console.error('Erro na API:', erro.message);
   return res.status(status).json({
-    erro:
-      status === 413
-        ? 'A imagem ultrapassou 5 MiB.'
-        : 'Solicitação inválida ou erro de processamento.',
+    erro: status === 413
+      ? 'A solicitação ultrapassou o limite permitido.'
+      : status === 400
+        ? 'Solicitação inválida.'
+        : 'Não foi possível concluir a solicitação.',
   });
 });
 
-const servidor = app.listen(3333, '127.0.0.1', () => {
-  console.log('DEMO LOCAL: não use documentos ou rostos reais.');
-  console.log('API: http://127.0.0.1:3333');
-  console.log('Sessões iniciadas automaticamente pelo app.');
+const port = Number(process.env.API_PORT || 3333);
+const host = process.env.API_HOST || '0.0.0.0';
+const servidor = app.listen(port, host, () => {
+  console.log(`API disponível em ${host}:${port}`);
 });
 
 servidor.requestTimeout = 30_000;
 servidor.headersTimeout = 10_000;
 
-module.exports = { app, servidor, sessoes, carregarUsuarios, salvarUsuarios };
+module.exports = {
+  app,
+  servidor,
+  sessoes,
+  carregarUsuarios,
+  salvarUsuarios,
+  databaseReady,
+};

@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { getApiBaseUrl } from '../services/apiConfig';
 
 export interface Contato {
   id?: string;
@@ -44,11 +45,11 @@ export interface Viagem {
 }
 
 export interface Dispositivo {
-  id: string;
-  nome: string;
+  id?: string;
+  nome?: string;
   conectado: boolean;
-  nivelBateria: number;
-  ultimoPing: string;
+  nivelBateria?: number;
+  ultimoPing?: string;
   versaoFirmware?: string;
   codigoIdentificador?: string;
   pareadoEm?: string;
@@ -68,7 +69,7 @@ export interface AlertaPanico {
 }
 
 export interface PerfilUsuario {
-  id: string;
+  id: string | number;
   nome: string;
   email: string;
   contatos: Contato[];
@@ -78,14 +79,16 @@ export interface PerfilUsuario {
   dispositivo?: Dispositivo | null;
   alertasPanico?: AlertaPanico[];
   criadoEm?: string;
+  papel?: AccountRole;
+  statusCadastro?: AccountStatus;
 }
+
+export type AccountRole = 'usuario' | 'admin';
+export type AccountStatus = 'pendente' | 'em_analise' | 'aprovado' | 'rejeitado';
 
 // Armazenamento em memória (persiste durante a sessão do app)
 let tokenAtual: string | null = null;
 let usuarioAtual: PerfilUsuario | null = null;
-
-export const BASE_API_URL = 'http://127.0.0.1:3333';
-export const EMULATOR_API_URL = 'http://10.0.2.2:3333';
 
 export function salvarToken(token: string | null) {
   tokenAtual = token;
@@ -145,14 +148,12 @@ export function limparSessao() {
 }
 
 export async function requisicaoApi(endpoint: string, options: RequestInit = {}): Promise<Response> {
-  const urlPadrao = Platform.OS === 'android' ? `${EMULATOR_API_URL}${endpoint}` : `${BASE_API_URL}${endpoint}`;
-  try {
-    return await fetch(urlPadrao, options);
-  } catch {
-    const urlAlternativa = urlPadrao.includes('10.0.2.2')
-      ? `${BASE_API_URL}${endpoint}`
-      : `${EMULATOR_API_URL}${endpoint}`;
-    return await fetch(urlAlternativa, options);
+  const baseUrl = getApiBaseUrl();
+
+  if (!baseUrl) {
+    throw new Error('API não configurada. Defina EXPO_PUBLIC_API_URL no arquivo .env.');
   }
+
+  return fetch(`${baseUrl}${endpoint}`, options);
 }
 
