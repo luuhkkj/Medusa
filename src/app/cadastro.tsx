@@ -18,12 +18,19 @@ export default function Pagcadastro() {
   const [nome, setNome] = useState('');
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
+  const [confirmarSenha, setConfirmarSenha] = useState('');
   const [mostrarSenha, setMostrarSenha] = useState(false);
+  const [mostrarConfirmacao, setMostrarConfirmacao] = useState(false);
   const [carregando, setCarregando] = useState(false);
 
   const handleCadastrar = async () => {
-    if (!nome.trim() || !email.trim() || !senha) {
+    if (!nome.trim() || !email.trim() || !senha || !confirmarSenha) {
       Alert.alert('Atenção', 'Preencha todos os campos obrigatórios.');
+      return;
+    }
+
+    if (senha !== confirmarSenha) {
+      Alert.alert('Atenção', 'As senhas não conferem.');
       return;
     }
 
@@ -110,6 +117,31 @@ export default function Pagcadastro() {
             <Feather name={mostrarSenha ? 'eye' : 'eye-off'} size={20} color="#A0A0A0" />
         </TouchableOpacity>
         </View>
+
+        <View style={styles.passwordContainer}>
+          <TextInput
+            style={styles.passwordInput}
+            placeholder="Confirmar senha"
+            placeholderTextColor="#A0A0A0"
+            secureTextEntry={!mostrarConfirmacao}
+            value={confirmarSenha}
+            onChangeText={setConfirmarSenha}
+            autoCapitalize="none"
+            autoComplete="new-password"
+            returnKeyType="done"
+          />
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={mostrarConfirmacao ? 'Ocultar confirmação de senha' : 'Mostrar confirmação de senha'}
+            onPress={() => setMostrarConfirmacao(atual => !atual)}
+          >
+            <Feather name={mostrarConfirmacao ? 'eye' : 'eye-off'} size={20} color="#A0A0A0" />
+          </TouchableOpacity>
+        </View>
+
+        {confirmarSenha.length > 0 && confirmarSenha !== senha ? (
+          <Text style={styles.passwordError}>Senha não confere</Text>
+        ) : null}
 
     {/* Redes sociais */}
 

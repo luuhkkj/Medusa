@@ -79,6 +79,13 @@ export const styles = StyleSheet.create({
         fontSize: 16,
     },
 
+    passwordError: {
+        color: '#FF6B6B',
+        fontSize: 14,
+        marginTop: -15,
+        marginBottom: 10,
+    },
+
     linkButton: {
         marginTop: 20,
         alignItems: 'center',
