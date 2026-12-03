@@ -35,8 +35,6 @@ export default function TelaInicialScreen() {
   const [iniciandoViagem, setIniciandoViagem] = useState(false);
   const [viagemAtiva, setViagemAtiva] = useState<Viagem | null>(null);
 
-  // Ponto de risco selecionado no mapa
-  const [pontoSelecionado, setPontoSelecionado] = useState<PontoRisco | null>(null);
   const [filtroRisco, setFiltroRisco] = useState<'todos' | 'alto' | 'medio' | 'baixo'>('todos');
 
   // Carregar dados iniciais (Perfil, Pontos de Risco e Rotas Salvas)
@@ -155,8 +153,8 @@ export default function TelaInicialScreen() {
       setBuscaFocada(false);
 
       Alert.alert(
-        'Trajeto Iniciado! 🛡️',
-        `Destino: ${destinoEscolhido}\nO monitoramento inteligente do Medusa está ativo para este percurso.`,
+        'Trajeto registrado',
+        `Destino: ${destinoEscolhido}\nO aplicativo ainda não monitora sua localização em tempo real.`,
       );
     } catch (erro: any) {
       Alert.alert('Erro ao iniciar', erro.message || 'Falha ao registrar viagem.');
@@ -175,7 +173,7 @@ export default function TelaInicialScreen() {
           text: 'Cheguei com segurança',
           onPress: () => {
             setViagemAtiva(null);
-            Alert.alert('Sucesso', 'Trajeto concluído com segurança!');
+            Alert.alert('Trajeto finalizado', 'O registro do trajeto foi encerrado.');
           },
         },
       ],
@@ -194,20 +192,6 @@ export default function TelaInicialScreen() {
       default:
         return '#B00D58';
     }
-  };
-
-  // Layout proporcional dos pinos no mapa estilizado
-  const calcularPosicaoPino = (index: number, total: number) => {
-    // Distribui posições visualmente agradáveis pelo canvas do mapa
-    const posicoes = [
-      { top: 40, left: 50 },
-      { top: 50, right: 60 },
-      { top: 110, left: 75 },
-      { bottom: 50, left: 45 },
-      { bottom: 40, right: 70 },
-      { top: 120, right: 45 },
-    ];
-    return posicoes[index % posicoes.length] || { top: 90, left: 120 };
   };
 
   return (
@@ -353,8 +337,8 @@ export default function TelaInicialScreen() {
           <View style={styles.homeActiveTripCard}>
             <View style={{ flex: 1, marginRight: 10 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <MaterialCommunityIcons name="shield-check" size={18} color="#FFFFFF" />
-                <Text style={styles.homeActiveTripTitle}>Trajeto em Monitoramento</Text>
+                <MaterialCommunityIcons name="map-marker-path" size={18} color="#FFFFFF" />
+                <Text style={styles.homeActiveTripTitle}>Trajeto em andamento</Text>
               </View>
               <Text style={styles.homeActiveTripSubtitle} numberOfLines={1}>
                 Destino: {viagemAtiva.destino}
@@ -374,7 +358,7 @@ export default function TelaInicialScreen() {
           <View style={styles.homeMapHeader}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <MaterialCommunityIcons name="map-marker-radius" size={22} color="#B00D58" />
-              <Text style={styles.homeMapTitle}>Pontos de Risco na Região</Text>
+              <Text style={styles.homeMapTitle}>Pontos de risco avaliados</Text>
             </View>
             {carregandoPontos && <ActivityIndicator size="small" color="#B00D58" />}
           </View>
@@ -438,101 +422,34 @@ export default function TelaInicialScreen() {
             </TouchableOpacity>
           </View>
 
-          {/* Canvas do Mapa */}
-          <View style={styles.homeMapCanvas}>
-            {/* Linhas de malha viária e grade simuladas */}
-            <View style={[styles.homeMapGridH, { top: 60 }]} />
-            <View style={[styles.homeMapGridH, { top: 120 }]} />
-            <View style={[styles.homeMapGridH, { top: 180 }]} />
-            <View style={[styles.homeMapGridV, { left: 90 }]} />
-            <View style={[styles.homeMapGridV, { left: 190 }]} />
-            <View style={[styles.homeMapGridV, { left: 280 }]} />
-            <View style={styles.homeMapRoad1} />
-            <View style={styles.homeMapRoad2} />
-
-            {/* Posição atual do usuário */}
-            <View style={[styles.homeUserLocationPulse, { top: 100, left: 150 }]} />
-            <View style={[styles.homeUserLocationDot, { top: 111, left: 161 }]} />
-
-            {/* Pinos Dinâmicos dos Pontos de Risco */}
-            {pontosFiltrados.map((ponto, index) => {
-              const posicao = calcularPosicaoPino(index, pontosFiltrados.length);
-              const selecionado = pontoSelecionado?.id === ponto.id;
-              const cor = getCorRisco(ponto.nivelRisco);
-
-              return (
-                <TouchableOpacity
-                  key={ponto.id}
-                  style={[styles.homeMapPin, posicao as any]}
-                  onPress={() => setPontoSelecionado(ponto)}
-                  activeOpacity={0.8}
-                >
+          {pontosFiltrados.length === 0 ? (
+            <Text style={{ color: '#A0A0A0', fontSize: 13, textAlign: 'center', padding: 18 }}>
+              Ainda não há pontos avaliados com localização cadastrada.
+            </Text>
+          ) : (
+            pontosFiltrados.map(ponto => (
+              <View key={ponto.id} style={styles.homeRiskCard}>
+                <View style={styles.homeRiskCardHeader}>
+                  <Text style={styles.homeRiskCardTitle} numberOfLines={1}>
+                    {ponto.titulo}
+                  </Text>
                   <View
                     style={[
-                      styles.homeMapPinBadge,
-                      { backgroundColor: cor },
-                      selecionado && {
-                        transform: [{ scale: 1.25 }],
-                        borderColor: '#FFD700',
-                        borderWidth: 3,
-                      },
+                      styles.homeRiskBadge,
+                      { backgroundColor: getCorRisco(ponto.nivelRisco) },
                     ]}
                   >
-                    <MaterialCommunityIcons
-                      name={ponto.nivelRisco === 'baixo' ? 'shield-check' : 'alert'}
-                      size={16}
-                      color="#FFFFFF"
-                    />
+                    <Text style={styles.homeRiskBadgeText}>
+                      Risco {ponto.nivelRisco}
+                    </Text>
                   </View>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          {/* Detalhes do Ponto de Risco selecionado */}
-          {pontoSelecionado ? (
-            <View style={styles.homeRiskCard}>
-              <View style={styles.homeRiskCardHeader}>
-                <Text style={styles.homeRiskCardTitle} numberOfLines={1}>
-                  {pontoSelecionado.titulo}
-                </Text>
-                <View
-                  style={[
-                    styles.homeRiskBadge,
-                    { backgroundColor: getCorRisco(pontoSelecionado.nivelRisco) },
-                  ]}
-                >
-                  <Text style={styles.homeRiskBadgeText}>
-                    Risco {pontoSelecionado.nivelRisco}
-                  </Text>
                 </View>
-              </View>
-
-              <Text style={styles.homeRiskCardDesc}>{pontoSelecionado.descricao}</Text>
-
-              <View
-                style={{
-                  flexDirection: 'row',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  marginTop: 8,
-                }}
-              >
-                <Text style={{ color: '#666666', fontSize: 11 }}>
-                  Lat: {pontoSelecionado.latitude.toFixed(4)}, Long:{' '}
-                  {pontoSelecionado.longitude.toFixed(4)}
+                <Text style={styles.homeRiskCardDesc}>{ponto.descricao}</Text>
+                <Text style={{ color: '#666666', fontSize: 11, marginTop: 8 }}>
+                  Lat: {ponto.latitude.toFixed(4)}, Long: {ponto.longitude.toFixed(4)}
                 </Text>
-                <TouchableOpacity onPress={() => setPontoSelecionado(null)}>
-                  <Text style={{ color: '#B00D58', fontSize: 12, fontWeight: 'bold' }}>
-                    Fechar
-                  </Text>
-                </TouchableOpacity>
               </View>
-            </View>
-          ) : (
-            <Text style={{ color: '#666666', fontSize: 12, marginTop: 8, textAlign: 'center' }}>
-              Toque nos alertas do mapa para ver os detalhes de segurança.
-            </Text>
+            ))
           )}
         </View>
 
@@ -573,7 +490,7 @@ export default function TelaInicialScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.homeCardTitle}>Dispositivo Medusa</Text>
                 <Text style={styles.homeCardText}>
-                  Conecte seu chaveiro ou colar de proteção inteligente
+                  A integração com o dispositivo está em desenvolvimento
                 </Text>
               </View>
               <Feather name="chevron-right" size={20} color="#A0A0A0" />
