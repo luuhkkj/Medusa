@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, Alert, ActivityIndicator } from 'react-native';
-import { AntDesign, FontAwesome5 } from '@expo/vector-icons';
+import { AntDesign, FontAwesome5, Feather } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 //"CSS" 
 import { styles } from '../style';
@@ -19,6 +19,7 @@ export default function LoginScreen() {
 
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
+  const [mostrarSenha, setMostrarSenha] = useState(false);
   const [carregando, setCarregando] = useState(false);
 
   // Ir para a tela inicial após login com sucesso
@@ -107,15 +108,26 @@ export default function LoginScreen() {
           autoCapitalize="none"
         />
         
-        <TextInput 
-          style={styles.input} 
-          placeholder="Senha" 
-          placeholderTextColor="#A0A0A0" 
-          secureTextEntry 
-          value={senha}
-          onChangeText={setSenha}
-          autoCapitalize="none"
-        />
+        <View style={styles.passwordContainer}>
+          <TextInput
+            style={styles.passwordInput}
+            placeholder="Senha"
+            placeholderTextColor="#A0A0A0"
+            secureTextEntry={!mostrarSenha}
+            value={senha}
+            onChangeText={setSenha}
+            autoCapitalize="none"
+            autoComplete="current-password"
+            returnKeyType="done"
+          />
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'}
+            onPress={() => setMostrarSenha(atual => !atual)}
+          >
+            <Feather name={mostrarSenha ? 'eye' : 'eye-off'} size={20} color="#A0A0A0" />
+          </TouchableOpacity>
+        </View>
         
         <TouchableOpacity 
           style={[styles.button, carregando && { opacity: 0.7 }]} 
@@ -137,4 +149,4 @@ export default function LoginScreen() {
 
     </View>
   );
-}
+}
