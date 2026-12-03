@@ -6,7 +6,13 @@ const {
 const express = require('express');
 const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
-const { pool, assertDatabaseConfiguration } = require('./database.cjs');
+const sharp = require('sharp');
+const {
+  pool,
+  assertDatabaseConfiguration,
+  ensureAccountVerificationSchema,
+  getMaxAllowedPacketBytes,
+} = require('./database.cjs');
 
 const usuarios = [];
 const snapshotsUsuarios = new Map();
@@ -19,7 +25,7 @@ function mapearUsuario(row) {
   return {
     id: row.id,
     nome: row.nome,
-    email: row.email,
+    email: row.email ?? '',
     senhaHash: row.senha_hash,
     papel: row.papel,
     statusCadastro: row.status_cadastro,
@@ -35,8 +41,22 @@ function snapshotUsuario(usuario) {
   return JSON.stringify(usuario);
 }
 
+async function rollbackAfterError(connection) {
+  try {
+    if (!connection.connection?._closing) {
+      await connection.rollback();
+    }
+  } catch (error) {
+    console.error(
+      'Falha ao reverter transação MySQL:',
+      error.code || error.message,
+    );
+  }
+}
+
 async function inicializarUsuarios() {
   assertDatabaseConfiguration();
+  await ensureAccountVerificationSchema();
   const [rows] = await pool.query(
     `SELECT id, nome, email, senha_hash, papel, status_cadastro,
             dados_app, criado_em
@@ -97,7 +117,7 @@ async function salvarUsuarios(usuariosAlterados) {
       snapshotsUsuarios.set(String(usuario.id), snapshotUsuario(usuario));
     }
   } catch (error) {
-    await connection.rollback();
+    await rollbackAfterError(connection);
     throw error;
   } finally {
     connection.release();
@@ -141,12 +161,58 @@ function verificarSenha(senha, hashArmazenado) {
   return timingSafeEqual(hashBuffer, testeBuffer);
 }
 
+async function reduzirImagemParaPacoteMySql(imagem, limiteBytes) {
+  if (imagem.length <= limiteBytes) {
+    return imagem;
+  }
+
+  const perfis = [
+    { largura: 1600, qualidade: 78 },
+    { largura: 1400, qualidade: 70 },
+    { largura: 1200, qualidade: 62 },
+    { largura: 1000, qualidade: 55 },
+    { largura: 800, qualidade: 45 },
+    { largura: 640, qualidade: 35 },
+    { largura: 480, qualidade: 30 },
+    { largura: 400, qualidade: 25 },
+    { largura: 320, qualidade: 20 },
+  ];
+
+  for (const perfil of perfis) {
+    const reduzida = await sharp(imagem)
+      .rotate()
+      .resize({
+        width: perfil.largura,
+        height: perfil.largura,
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .jpeg({
+        quality: perfil.qualidade,
+        mozjpeg: true,
+      })
+      .toBuffer();
+
+    if (reduzida.length <= limiteBytes) {
+      return reduzida;
+    }
+  }
+
+  const erro = new Error(
+    'Não foi possível reduzir a imagem para o limite permitido pelo MySQL.',
+  );
+
+  erro.code = 'IMAGE_EXCEEDS_DB_PACKET_LIMIT';
+
+  throw erro;
+}
+
 const app = express();
 const sessoes = new Map();
 
 const databaseReady = inicializarUsuarios();
 databaseReady.catch(error => {
-  console.error('Não foi possível conectar ao MySQL:', error.message);
+  console.error('Não foi possível conectar ou inicializar o MySQL:', error.message);
 });
 
 app.disable('x-powered-by');
@@ -234,27 +300,20 @@ app.post(
     }
 
     const emailNormalizado = email.trim().toLowerCase();
-    let resultado;
-    const senhaHash = hashSenha(senha);
-    try {
-      [resultado] = await pool.execute(
-        `INSERT INTO usuario
-          (nome, email, senha_hash, papel, status_cadastro, dados_app)
-         VALUES (?, ?, ?, 'usuario', 'pendente', JSON_OBJECT())`,
-        [nome.trim(), emailNormalizado, senhaHash],
-      );
-    } catch (error) {
-      if (error.code === 'ER_DUP_ENTRY') {
-        return res.status(409).json({
-          erro: 'Este e-mail já está cadastrado.',
-        });
-      }
-
-      throw error;
+    const [usuariosExistentes] = await pool.execute(
+      'SELECT id FROM usuario WHERE email = ? LIMIT 1',
+      [emailNormalizado],
+    );
+    if (usuariosExistentes.length > 0) {
+      return res.status(409).json({
+        erro: 'Este e-mail já está cadastrado.',
+      });
     }
 
+    const senhaHash = hashSenha(senha);
+    const token = randomBytes(32).toString('base64url');
     const novoUsuario = {
-      id: resultado.insertId,
+      id: `cadastro-${randomBytes(16).toString('hex')}`,
       nome: nome.trim(),
       email: emailNormalizado,
       senhaHash,
@@ -266,19 +325,13 @@ app.post(
       alertasPanico: [],
       criadoEm: new Date().toISOString(),
     };
-
-    usuarios.push(novoUsuario);
-    snapshotsUsuarios.set(String(novoUsuario.id), snapshotUsuario(novoUsuario));
-
-    const token = randomBytes(32).toString('base64url');
-
     sessoes.set(token, {
-      usuarioId: novoUsuario.id,
       expiraEm: Date.now() + 24 * 60 * 60_000,
+      cadastroPendente: novoUsuario,
     });
 
     return res.status(201).json({
-      mensagem: 'Cadastro realizado. Envie o perfil para análise.',
+      mensagem: 'Cadastro iniciado. Envie o perfil para análise.',
       token,
       usuario: usuarioPublico(novoUsuario),
     });
@@ -307,7 +360,7 @@ app.post(
     const usuarios = carregarUsuarios();
 
     const usuario = usuarios.find(
-      u => u.email.toLowerCase() === emailNormalizado,
+      u => (u.email || '').toLowerCase() === emailNormalizado,
     );
 
     if (!usuario || !verificarSenha(senha, usuario.senhaHash)) {
@@ -357,14 +410,18 @@ function autenticarSessao(req, res, next) {
 
   const sessao = sessoes.get(token);
 
-  if (!sessao || sessao.expiraEm <= Date.now() || !sessao.usuarioId) {
+  if (
+    !sessao
+    || sessao.expiraEm <= Date.now()
+    || (!sessao.usuarioId && !sessao.cadastroPendente)
+  ) {
     return res.status(401).json({
       erro: 'Sessão expirada ou não autorizada. Faça login novamente.',
     });
   }
 
-  const usuarios = carregarUsuarios();
-  const usuario = usuarios.find(u => u.id === sessao.usuarioId);
+  const usuario = sessao.cadastroPendente
+    || carregarUsuarios().find(u => u.id === sessao.usuarioId);
 
   if (!usuario) {
     return res.status(404).json({
@@ -373,7 +430,7 @@ function autenticarSessao(req, res, next) {
   }
 
   req.usuarioLogado = usuario;
-  req.usuarioId = sessao.usuarioId;
+  req.usuarioId = sessao.usuarioId ?? null;
   req.sessao = sessao;
   req.token = token;
   next();
@@ -404,64 +461,242 @@ function autenticarAdministrador(req, res, next) {
   });
 }
 
-app.post('/v1/verificacoes', express.json({ limit: '2kb' }), autenticarSessao, async (req, res) => {
-  const usuario = req.usuarioLogado;
 
-  if (usuario.papel !== 'usuario' || usuario.statusCadastro !== 'pendente') {
-    return res.status(409).json({
-      erro: 'Este perfil não pode ser enviado para análise.',
-    });
-  }
+app.post(
+  '/v1/verificacoes',
+  autenticarSessao,
+  express.json({ limit: '11mb' }),
+  async (req, res) => {
+    const usuario = req.usuarioLogado;
 
-  const connection = await pool.getConnection();
-  let solicitacaoId;
+    const {
+      rosto,
+      documentoFrente,
+      documentoVerso,
+      consentimento,
+    } = req.body || {};
 
-  try {
-    await connection.beginTransaction();
-    await connection.execute(
-      'SELECT id FROM usuario WHERE id = ? FOR UPDATE',
-      [usuario.id],
-    );
-    const [solicitacoes] = await connection.execute(
-      `SELECT id FROM solicitacoes_aprovacao
-       WHERE usuario_id = ? AND status = 'em_analise'
-       LIMIT 1`,
-      [usuario.id],
-    );
-
-    if (solicitacoes.length > 0) {
-      await connection.rollback();
-      return res.status(409).json({ erro: 'O perfil já está em análise.' });
+    if (
+      usuario.papel !== 'usuario'
+      || usuario.statusCadastro !== 'pendente'
+    ) {
+      return res.status(409).json({
+        erro: 'Este perfil não pode ser enviado para análise.',
+      });
     }
 
-    const [resultado] = await connection.execute(
-      `INSERT INTO solicitacoes_aprovacao (usuario_id, status)
-       VALUES (?, 'em_analise')`,
-      [usuario.id],
+    if (consentimento !== true) {
+      return res.status(400).json({
+        erro: 'É necessário autorizar o uso das fotos para a verificação.',
+      });
+    }
+
+    const fotos = [rosto, documentoFrente, documentoVerso];
+
+    if (fotos.some(foto => typeof foto !== 'string')) {
+      return res.status(400).json({
+        erro: 'Envie a foto do rosto e as fotos da frente e do verso do documento.',
+      });
+    }
+
+    const imagens = fotos.map(foto => {
+      if (
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(foto)
+        || foto.length > 3_500_000
+      ) {
+        return null;
+      }
+
+      const imagem = Buffer.from(foto, 'base64');
+
+      const base64Original = foto.replace(/=+$/, '');
+      const base64Decodificado = imagem.toString('base64').replace(/=+$/, '');
+
+      if (
+        imagem.length < 512
+        || imagem.length > 2_500_000
+        || base64Original !== base64Decodificado
+        || imagem[0] !== 0xff
+        || imagem[1] !== 0xd8
+        || imagem[2] !== 0xff
+      ) {
+        return null;
+      }
+
+      return imagem;
+    });
+
+    if (imagens.some(imagem => imagem === null)) {
+      return res.status(400).json({
+        erro: 'Uma ou mais fotos estão inválidas ou excedem o tamanho permitido.',
+      });
+    }
+
+    const limitePacote = getMaxAllowedPacketBytes();
+    const reservaBytes = 64 * 1024;
+    const limiteFotoBytes = Math.floor(
+      (limitePacote - reservaBytes) * 0.70,
     );
-    solicitacaoId = resultado.insertId;
 
-    await connection.execute(
-      `UPDATE usuario SET status_cadastro = 'em_analise' WHERE id = ?`,
-      [usuario.id],
+    if (limiteFotoBytes <= 512) {
+      return res.status(503).json({
+        erro: 'O limite de pacotes configurado no MySQL é insuficiente.',
+      });
+    }
+
+    const imagensProntas = [];
+
+    try {
+      for (const imagem of imagens) {
+        imagensProntas.push(
+          await reduzirImagemParaPacoteMySql(
+            imagem,
+            limiteFotoBytes,
+          ),
+        );
+      }
+    } catch (error) {
+      if (error.code === 'IMAGE_EXCEEDS_DB_PACKET_LIMIT') {
+        return res.status(413).json({
+          erro: 'Não foi possível reduzir as fotos ao tamanho permitido pelo banco. Tente capturá-las novamente.',
+        });
+      }
+
+      throw error;
+    }
+
+    const connection = await pool.getConnection();
+    const cadastroPendente = req.sessao.cadastroPendente;
+
+    let usuarioId = req.usuarioId;
+    let solicitacaoId;
+
+    try {
+      await connection.beginTransaction();
+
+      if (cadastroPendente) {
+        const [emailExistente] = await connection.execute(
+          'SELECT id FROM usuario WHERE email = ? LIMIT 1 FOR UPDATE',
+          [usuario.email],
+        );
+
+        if (emailExistente.length > 0) {
+          await connection.rollback();
+
+          return res.status(409).json({
+            erro: 'Este e-mail já foi cadastrado antes do envio da verificação.',
+          });
+        }
+
+        const [resultadoUsuario] = await connection.execute(
+          `INSERT INTO usuario
+            (nome, email, senha_hash, papel, status_cadastro, dados_app)
+           VALUES (?, ?, ?, 'usuario', 'em_analise', JSON_OBJECT())`,
+          [usuario.nome, usuario.email, usuario.senhaHash],
+        );
+
+        usuarioId = resultadoUsuario.insertId;
+      } else {
+        await connection.execute(
+          'SELECT id FROM usuario WHERE id = ? FOR UPDATE',
+          [usuarioId],
+        );
+      }
+
+      const [solicitacoes] = await connection.execute(
+        `SELECT id FROM solicitacoes_aprovacao
+         WHERE usuario_id = ? AND status = 'em_analise'
+         LIMIT 1`,
+        [usuarioId],
+      );
+
+      if (solicitacoes.length > 0) {
+        await connection.rollback();
+
+        return res.status(409).json({
+          erro: 'O perfil já está em análise.',
+        });
+      }
+
+      const [resultado] = await connection.execute(
+        `INSERT INTO solicitacoes_aprovacao
+          (usuario_id, status, consentimento_documentos_em)
+         VALUES (?, 'em_analise', CURRENT_TIMESTAMP)`,
+        [usuarioId],
+      );
+
+      solicitacaoId = resultado.insertId;
+
+      // Cria o registro antes de gravar cada imagem em um pacote separado.
+      await connection.execute(
+        `INSERT INTO documentos_aprovacao
+          (solicitacao_id, rosto, documento_frente, documento_verso)
+         VALUES (?, ?, ?, ?)`,
+        [
+          solicitacaoId,
+          Buffer.alloc(0),
+          Buffer.alloc(0),
+          Buffer.alloc(0),
+        ],
+      );
+      await connection.execute(
+        'UPDATE documentos_aprovacao SET rosto = ? WHERE solicitacao_id = ?',
+        [imagensProntas[0], solicitacaoId],
+      );
+      await connection.execute(
+        'UPDATE documentos_aprovacao SET documento_frente = ? WHERE solicitacao_id = ?',
+        [imagensProntas[1], solicitacaoId],
+      );
+      await connection.execute(
+        'UPDATE documentos_aprovacao SET documento_verso = ? WHERE solicitacao_id = ?',
+        [imagensProntas[2], solicitacaoId],
+      );
+
+      await connection.execute(
+        `UPDATE usuario
+         SET status_cadastro = 'em_analise'
+         WHERE id = ?`,
+        [usuarioId],
+      );
+
+      await connection.commit();
+
+    } catch (error) {
+      await rollbackAfterError(connection);
+
+      if (cadastroPendente && error.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({
+          erro: 'Este e-mail já foi cadastrado antes do envio da verificação.',
+        });
+      }
+
+      throw error;
+
+    } finally {
+      connection.release();
+    }
+
+    usuario.id = usuarioId;
+    usuario.statusCadastro = 'em_analise';
+
+    if (cadastroPendente) {
+      usuarios.push(usuario);
+      req.sessao.usuarioId = usuarioId;
+      delete req.sessao.cadastroPendente;
+    }
+
+    snapshotsUsuarios.set(
+      String(usuario.id),
+      snapshotUsuario(usuario),
     );
 
-    await connection.commit();
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally {
-    connection.release();
-  }
+    return res.status(201).json({
+      solicitacaoId,
+      status: 'em_analise',
+    });
+  },
+);
 
-  usuario.statusCadastro = 'em_analise';
-  snapshotsUsuarios.set(String(usuario.id), snapshotUsuario(usuario));
-
-  return res.status(201).json({
-    solicitacaoId,
-    status: 'em_analise',
-  });
-});
 
 app.get('/v1/admin/solicitacoes', autenticarAdministrador, async (req, res) => {
   const [rows] = await pool.execute(
@@ -475,6 +710,37 @@ app.get('/v1/admin/solicitacoes', autenticarAdministrador, async (req, res) => {
 
   return res.status(200).json(rows);
 });
+
+app.get(
+  '/v1/admin/solicitacoes/:id/documentos',
+  autenticarAdministrador,
+  async (req, res) => {
+    const solicitacaoId = Number(req.params.id);
+    if (!Number.isSafeInteger(solicitacaoId) || solicitacaoId < 1) {
+      return res.status(400).json({ erro: 'Solicitação inválida.' });
+    }
+
+    const [rows] = await pool.execute(
+      `SELECT d.rosto, d.documento_frente, d.documento_verso
+       FROM documentos_aprovacao d
+       JOIN solicitacoes_aprovacao s ON s.id = d.solicitacao_id
+       WHERE s.id = ? AND s.status = 'em_analise'`,
+      [solicitacaoId],
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({
+        erro: 'As fotos desta solicitação não estão disponíveis.',
+      });
+    }
+
+    return res.status(200).json({
+      rosto: Buffer.from(rows[0].rosto).toString('base64'),
+      documentoFrente: Buffer.from(rows[0].documento_frente).toString('base64'),
+      documentoVerso: Buffer.from(rows[0].documento_verso).toString('base64'),
+    });
+  },
+);
 
 app.post(
   '/v1/admin/solicitacoes/:id/decisao',
@@ -519,8 +785,15 @@ app.post(
         [decisao, req.usuarioId, motivo?.trim() || null, solicitacaoId],
       );
       await connection.execute(
-        `UPDATE usuario SET status_cadastro = ? WHERE id = ?`,
-        [decisao, usuarioId],
+        `UPDATE usuario
+         SET status_cadastro = ?,
+             email = CASE WHEN ? = 'rejeitado' THEN NULL ELSE email END
+         WHERE id = ?`,
+        [decisao, decisao, usuarioId],
+      );
+      await connection.execute(
+        'DELETE FROM documentos_aprovacao WHERE solicitacao_id = ?',
+        [solicitacaoId],
       );
       await connection.execute(
         `INSERT INTO auditoria_aprovacao
@@ -531,7 +804,7 @@ app.post(
 
       await connection.commit();
     } catch (error) {
-      await connection.rollback();
+      await rollbackAfterError(connection);
       throw error;
     } finally {
       connection.release();
@@ -540,6 +813,9 @@ app.post(
     const usuario = usuarios.find(item => item.id === usuarioId);
     if (usuario) {
       usuario.statusCadastro = decisao;
+      if (decisao === 'rejeitado') {
+        usuario.email = '';
+      }
       snapshotsUsuarios.set(String(usuario.id), snapshotUsuario(usuario));
     }
 
@@ -917,7 +1193,10 @@ app.use((erro, req, res, next) => {
     : erro.type === 'entity.parse.failed' ? 400
       : 500;
 
-  console.error('Erro na API:', erro.message);
+  console.error(
+    `Erro na API ${req.method} ${req.path} [${erro.code || erro.type || 'sem código'}]:`,
+    erro.stack || erro.message,
+  );
   return res.status(status).json({
     erro: status === 413
       ? 'A solicitação ultrapassou o limite permitido.'
