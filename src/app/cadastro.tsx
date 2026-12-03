@@ -1,6 +1,16 @@
 import React, { useState } from 'react';
-import { Alert, ActivityIndicator, View, Text, TextInput, TouchableOpacity } from 'react-native';
-import { AntDesign, FontAwesome5, Feather } from '@expo/vector-icons';
+import {
+  Alert,
+  ActivityIndicator,
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+} from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 //"CSS" 
 import { styles } from '../style';
@@ -69,116 +79,112 @@ export default function Pagcadastro() {
     router.push('/');
   };
 
-//entrar com as redes sociais *não remover que quebra o código*
-  const handleSocialLogin = (rede: string) => {
-    console.log(`Clicou para cadastrar com: ${rede}`);
-  };
-
   return (
-    <View style={styles.container}>
-      
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Cadastro</Text>
-      </View>
-
-      <View style={styles.formContainer}>
-
-         <TextInput
-          style={styles.input}
-          placeholder="Nome"
-          placeholderTextColor="#A0A0A0"
-          value={nome}
-          onChangeText={setNome}
-          autoCapitalize="words"
-        />
-
-        <TextInput 
-          style={styles.input} 
-          placeholder="Email" 
-          placeholderTextColor="#A0A0A0" 
-          value={email}
-          onChangeText={setEmail}
-          keyboardType="email-address"
-          autoCapitalize="none"
-        />
-    {/* Senha com o olho para mostrar a senha */}
-
-        <View style={styles.passwordContainer}>
-        <TextInput
-          style={styles.input}
-          placeholder="Senha"
-          placeholderTextColor="#A0A0A0"
-          secureTextEntry={!mostrarSenha}
-          value={senha}
-          onChangeText={setSenha}
-          autoCapitalize="none"
-        />
-        <TouchableOpacity onPress={() => setMostrarSenha((atual) => !atual)}>
-            <Feather name={mostrarSenha ? 'eye' : 'eye-off'} size={20} color="#A0A0A0" />
-        </TouchableOpacity>
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: '#121212' }}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+    >
+      <ScrollView
+      contentContainerStyle={{ flexGrow: 1 }}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+      >
+      <View style={styles.container}>
+        <View style={styles.header}>
+          <Text style={styles.headerTitle}>Cadastro</Text>
         </View>
 
-        <View style={styles.passwordContainer}>
+        <View style={styles.formContainer}>
+
           <TextInput
-            style={styles.passwordInput}
-            placeholder="Confirmar senha"
+            style={styles.input}
+            placeholder="Nome"
             placeholderTextColor="#A0A0A0"
-            secureTextEntry={!mostrarConfirmacao}
-            value={confirmarSenha}
-            onChangeText={setConfirmarSenha}
-            autoCapitalize="none"
-            autoComplete="new-password"
-            returnKeyType="done"
+            value={nome}
+            onChangeText={setNome}
+            autoCapitalize="words"
+            autoComplete="name"
+            returnKeyType="next"
           />
+
+          <TextInput
+            style={styles.input}
+            placeholder="Email"
+            placeholderTextColor="#A0A0A0"
+            value={email}
+            onChangeText={setEmail}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoComplete="email"
+            returnKeyType="next"
+          />
+
+          <View style={styles.passwordContainer}>
+            <TextInput
+              style={styles.passwordInput}
+              placeholder="Senha"
+              placeholderTextColor="#A0A0A0"
+              secureTextEntry={!mostrarSenha}
+              value={senha}
+              onChangeText={setSenha}
+              autoCapitalize="none"
+              autoComplete="new-password"
+              returnKeyType="done"
+              onSubmitEditing={() => void handleCadastrar()}
+            />
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'}
+              onPress={() => setMostrarSenha(atual => !atual)}
+            >
+              <Feather name={mostrarSenha ? 'eye' : 'eye-off'} size={20} color="#A0A0A0" />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.passwordContainer}>
+            <TextInput
+              style={styles.passwordInput}
+              placeholder="Confirmar senha"
+              placeholderTextColor="#A0A0A0"
+              secureTextEntry={!mostrarConfirmacao}
+              value={confirmarSenha}
+              onChangeText={setConfirmarSenha}
+              autoCapitalize="none"
+              autoComplete="new-password"
+              returnKeyType="done"
+              onSubmitEditing={() => void handleCadastrar()}
+            />
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={mostrarConfirmacao ? 'Ocultar confirmação de senha' : 'Mostrar confirmação de senha'}
+              onPress={() => setMostrarConfirmacao(atual => !atual)}
+            >
+              <Feather name={mostrarConfirmacao ? 'eye' : 'eye-off'} size={20} color="#A0A0A0" />
+            </TouchableOpacity>
+          </View>
+
+          {confirmarSenha.length > 0 && confirmarSenha !== senha ? (
+            <Text style={styles.passwordError}>Senha não confere</Text>
+          ) : null}
+
           <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel={mostrarConfirmacao ? 'Ocultar confirmação de senha' : 'Mostrar confirmação de senha'}
-            onPress={() => setMostrarConfirmacao(atual => !atual)}
+            style={[styles.button, carregando && { opacity: 0.7 }]}
+            onPress={handleCadastrar}
+            disabled={carregando}
           >
-            <Feather name={mostrarConfirmacao ? 'eye' : 'eye-off'} size={20} color="#A0A0A0" />
+            {carregando ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <Text style={styles.buttonText}>Cadastrar</Text>
+            )}
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.linkButton} onPress={handleIrParaLogin}>
+            <Text style={styles.linkText}>Já tem conta? Faça Login</Text>
           </TouchableOpacity>
         </View>
-
-        {confirmarSenha.length > 0 && confirmarSenha !== senha ? (
-          <Text style={styles.passwordError}>Senha não confere</Text>
-        ) : null}
-
-    {/* Redes sociais */}
-
-        <View style={styles.socialContainer}>
-          <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialLogin('Google')}>
-            <AntDesign name="google" size={28} color="#B00D58" />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialLogin('Apple')}>
-            <AntDesign name="apple" size={28} color="#B00D58" />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialLogin('Facebook')}>
-            <FontAwesome5 name="facebook-f" size={24} color="#B00D58" />
-          </TouchableOpacity>
-        </View>
-
-        <TouchableOpacity
-          style={[styles.button, carregando && { opacity: 0.7 }]}
-          onPress={handleCadastrar}
-          disabled={carregando}
-        >
-          {carregando ? (
-            <ActivityIndicator color="#FFFFFF" />
-          ) : (
-            <Text style={styles.buttonText}>Cadastrar</Text>
-          )}
-        </TouchableOpacity>
-
-    {/* Link para a tela de login */}
-
-        <TouchableOpacity style={styles.linkButton} onPress={handleIrParaLogin}>
-          <Text style={styles.linkText}>Já tem conta? Faça Login</Text>
-        </TouchableOpacity>
-
       </View>
-
-    </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }

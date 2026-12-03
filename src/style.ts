@@ -100,7 +100,7 @@ export const styles = StyleSheet.create({
 //telas de identidade e rosto//
   containerVerificacao: {
         flex: 1,
-        backgroundColor: '#E5E5E5',
+        backgroundColor: '#121212',
     },
 
     headerVerificacao: {
@@ -125,6 +125,7 @@ export const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
         paddingHorizontal: 40,
+        backgroundColor: '#121212',
     },
 
     iconContainerVerificacao: {
@@ -132,8 +133,8 @@ export const styles = StyleSheet.create({
     },
 
     descriptionVerificacao: {
-        color: '#333333',
-        fontSize: 12,
+        color: '#DDDDDD',
+        fontSize: 14,
         textAlign: 'center',
         marginBottom: 40,
         lineHeight: 18,
@@ -624,6 +625,62 @@ export const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'space-between',
         marginBottom: 12,
+    },
+
+    homeHeaderActions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+    },
+
+    homeNotificationButton: {
+        width: 44,
+        height: 44,
+        borderRadius: 22,
+        backgroundColor: '#FFFFFF',
+        justifyContent: 'center',
+        alignItems: 'center',
+        position: 'relative',
+    },
+
+    homeNotificationBadge: {
+        position: 'absolute',
+        top: -3,
+        right: -3,
+        minWidth: 18,
+        height: 18,
+        borderRadius: 9,
+        backgroundColor: '#B3261E',
+        justifyContent: 'center',
+        alignItems: 'center',
+        paddingHorizontal: 4,
+    },
+
+    homeNotificationBadgeText: {
+        color: '#FFFFFF',
+        fontSize: 10,
+        fontWeight: 'bold',
+    },
+
+    adminNotification: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        marginHorizontal: 20,
+        marginTop: 14,
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: '#5D2940',
+        backgroundColor: '#24161D',
+    },
+
+    adminNotificationText: {
+        color: '#FFFFFF',
+        flex: 1,
+        fontSize: 13,
+        lineHeight: 18,
     },
 
     homeProfileButton: {

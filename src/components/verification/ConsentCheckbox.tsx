@@ -4,9 +4,14 @@ import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
 interface ConsentCheckboxProps {
   checked: boolean;
   onChange: (value: boolean) => void;
+  onOpenTerms: () => void;
 }
 
-export function ConsentCheckbox({ checked, onChange }: ConsentCheckboxProps) {
+export function ConsentCheckbox({
+  checked,
+  onChange,
+  onOpenTerms,
+}: ConsentCheckboxProps) {
   return (
     <View style={styles.container}>
       <TouchableOpacity
@@ -19,8 +24,17 @@ export function ConsentCheckbox({ checked, onChange }: ConsentCheckboxProps) {
       </TouchableOpacity>
 
       <Text style={styles.text}>
-        Autorizo a análise do nome e do e-mail informados no cadastro para
-        aprovação da conta, conforme a Política de Privacidade.
+        Eu autorizo o uso das fotos com base nos{" "}
+        <Text
+          accessibilityRole="link"
+          accessibilityLabel="Ler os Termos de Uso"
+          onPress={onOpenTerms}
+          style={styles.link}
+        >
+          Termos de Uso
+        </Text>
+        . As fotos serão acessadas somente pelos administradores responsáveis pela
+        verificação e excluídas após a decisão.
       </Text>
     </View>
   );
@@ -53,7 +67,12 @@ const styles = StyleSheet.create({
   text: {
     flex: 1,
     fontSize: 13,
-    color: "#444",
+    color: "#DDDDDD",
     lineHeight: 18,
+  },
+  link: {
+    color: "#F06BA6",
+    fontWeight: "700",
+    textDecorationLine: "underline",
   },
 });

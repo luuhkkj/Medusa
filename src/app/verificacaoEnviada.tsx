@@ -20,13 +20,13 @@ export default function VerificacaoEnviadaScreen() {
           <MaterialCommunityIcons
             name="check-circle-outline"
             size={90}
-            color="#2E7D32"
+            color="#B00D58"
           />
         </View>
 
         <Text style={styles.descriptionVerificacao}>
-          Seu perfil foi enviado para análise. Você poderá acessar as
-          funcionalidades da conta depois da aprovação do administrador.
+          Suas fotos foram enviadas com segurança. A equipe responsável analisará
+          o documento e a foto do rosto; você poderá acessar sua conta após a decisão.
         </Text>
 
         <TouchableOpacity
@@ -46,7 +46,7 @@ export default function VerificacaoEnviadaScreen() {
 const styles = StyleSheet.create({
   containerVerificacao: {
     flex: 1,
-    backgroundColor: "#fff",
+    backgroundColor: "#121212",
   },
   headerVerificacao: {
     paddingTop: 60,
@@ -56,7 +56,7 @@ const styles = StyleSheet.create({
   headerTitleVerificacao: {
     fontSize: 22,
     fontWeight: "700",
-    color: "#222",
+    color: "#FFFFFF",
   },
   contentVerificacao: {
     flex: 1,
@@ -69,7 +69,7 @@ const styles = StyleSheet.create({
   },
   descriptionVerificacao: {
     textAlign: "center",
-    color: "#555",
+    color: "#DDDDDD",
     fontSize: 15,
     lineHeight: 22,
     marginBottom: 32,
@@ -81,7 +81,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   buttonText: {
-    color: "#fff",
+    color: "#FFFFFF",
     fontWeight: "700",
   },
 });
